@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -10,10 +10,12 @@ import {
   Check,
 } from "lucide-react";
 import { useSimulationStore } from "@/stores/simulationStore";
-import { mockVehicles, mockTrajectories } from "@/services/mockData";
-import type { SimulationTask } from "@/types";
+import { api } from "@/services/api";
 
 const STEPS = ["上传文件", "参数配置", "确认提交"];
+
+interface VehicleItem { id: string; name: string; }
+interface TrajectoryItem { id: string; name: string; }
 
 interface FormData {
   geometryFile: string | null;
@@ -26,23 +28,42 @@ interface FormData {
   thermalProtectionThickness: number;
 }
 
-const initialForm: FormData = {
-  geometryFile: null,
-  trajectoryFile: null,
-  vehicleId: mockVehicles[0].id,
-  trajectoryId: mockTrajectories[0].id,
-  machNumber: 15,
-  angleOfAttack: 5,
-  reynoldsNumber: 2.5e7,
-  thermalProtectionThickness: 10,
-};
-
 export default function SimulationCreate() {
   const navigate = useNavigate();
   const addTask = useSimulationStore((s) => s.addTask);
 
+  const [vehicles, setVehicles] = useState<VehicleItem[]>([]);
+  const [trajectories, setTrajectories] = useState<TrajectoryItem[]>([]);
+
+  useEffect(() => {
+    api.vehicles.list().then(setVehicles).catch(() => {});
+    api.trajectories.list().then(setTrajectories).catch(() => {});
+  }, []);
+
+  const [form, setForm] = useState<FormData>({
+    geometryFile: null,
+    trajectoryFile: null,
+    vehicleId: "",
+    trajectoryId: "",
+    machNumber: 15,
+    angleOfAttack: 5,
+    reynoldsNumber: 2.5e7,
+    thermalProtectionThickness: 10,
+  });
+
+  useEffect(() => {
+    if (vehicles.length > 0 && !form.vehicleId) {
+      setForm((prev) => ({ ...prev, vehicleId: vehicles[0].id }));
+    }
+  }, [vehicles, form.vehicleId]);
+
+  useEffect(() => {
+    if (trajectories.length > 0 && !form.trajectoryId) {
+      setForm((prev) => ({ ...prev, trajectoryId: trajectories[0].id }));
+    }
+  }, [trajectories, form.trajectoryId]);
+
   const [step, setStep] = useState(0);
-  const [form, setForm] = useState<FormData>(initialForm);
   const [dragOver, setDragOver] = useState<"geometry" | "trajectory" | null>(null);
 
   const updateForm = useCallback(
@@ -64,31 +85,26 @@ export default function SimulationCreate() {
     [updateForm]
   );
 
-  const handleSubmit = useCallback(() => {
-    const vehicle = mockVehicles.find((v) => v.id === form.vehicleId);
-    const trajectory = mockTrajectories.find((t) => t.id === form.trajectoryId);
+  const handleSubmit = useCallback(async () => {
+    const vehicle = vehicles.find((v) => v.id === form.vehicleId);
+    const trajectory = trajectories.find((t) => t.id === form.trajectoryId);
     const vName = vehicle?.name ?? "未知飞行器";
     const tName = trajectory?.name ?? "未知轨迹";
-    const task: SimulationTask = {
-      id: `sim${Date.now()}`,
-      name: `${vName} Ma${form.machNumber}攻角${form.angleOfAttack}度气动热仿真`,
-      vehicleId: form.vehicleId,
-      trajectoryId: form.trajectoryId,
-      status: "pending",
-      machNumber: form.machNumber,
-      angleOfAttack: form.angleOfAttack,
-      reynoldsNumber: form.reynoldsNumber,
-      stagnationHeatFlux: 0,
-      wallTemperature: 0,
-      thermalProtectionThickness: form.thermalProtectionThickness,
-      consecutiveExceedances: 0,
-      isPaused: false,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    addTask(task);
-    navigate("/simulation");
-  }, [form, addTask, navigate]);
+    try {
+      await addTask({
+        name: `${vName} Ma${form.machNumber}攻角${form.angleOfAttack}度气动热仿真`,
+        vehicleId: form.vehicleId,
+        trajectoryId: form.trajectoryId,
+        machNumber: form.machNumber,
+        angleOfAttack: form.angleOfAttack,
+        reynoldsNumber: form.reynoldsNumber,
+        thermalProtectionThickness: form.thermalProtectionThickness,
+      });
+      navigate("/simulation");
+    } catch (e) {
+      console.error("Create task failed:", e);
+    }
+  }, [form, addTask, navigate, vehicles, trajectories]);
 
   const canProceed = () => {
     if (step === 0) return true;
@@ -266,7 +282,7 @@ export default function SimulationCreate() {
                     onChange={(e) => updateForm("vehicleId", e.target.value)}
                     className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2.5 text-sm text-white outline-none focus:border-gray-500"
                   >
-                    {mockVehicles.map((v) => (
+                    {vehicles.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.name}
                       </option>
@@ -282,7 +298,7 @@ export default function SimulationCreate() {
                     onChange={(e) => updateForm("trajectoryId", e.target.value)}
                     className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2.5 text-sm text-white outline-none focus:border-gray-500"
                   >
-                    {mockTrajectories.map((t) => (
+                    {trajectories.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
                       </option>
@@ -391,7 +407,7 @@ export default function SimulationCreate() {
                       onChange={(e) => updateForm("vehicleId", e.target.value)}
                       className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2.5 text-sm text-white outline-none focus:border-gray-500"
                     >
-                      {mockVehicles.map((v) => (
+                      {vehicles.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name}
                         </option>
@@ -409,7 +425,7 @@ export default function SimulationCreate() {
                       }
                       className="w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2.5 text-sm text-white outline-none focus:border-gray-500"
                     >
-                      {mockTrajectories.map((t) => (
+                      {trajectories.map((t) => (
                         <option key={t.id} value={t.id}>
                           {t.name}
                         </option>
@@ -446,14 +462,14 @@ export default function SimulationCreate() {
                   <div className="flex justify-between border-b border-gray-800 pb-2">
                     <span className="text-gray-400">飞行器</span>
                     <span className="text-white">
-                      {mockVehicles.find((v) => v.id === form.vehicleId)?.name ??
+                      {vehicles.find((v) => v.id === form.vehicleId)?.name ??
                         "—"}
                     </span>
                   </div>
                   <div className="flex justify-between border-b border-gray-800 pb-2">
                     <span className="text-gray-400">轨迹</span>
                     <span className="text-white">
-                      {mockTrajectories.find((t) => t.id === form.trajectoryId)
+                      {trajectories.find((t) => t.id === form.trajectoryId)
                         ?.name ?? "—"}
                     </span>
                   </div>

@@ -1,111 +1,72 @@
 import { create } from "zustand";
 import type { SimulationTask, TaskStatus, StatusLog } from "../types";
-import { mockTasks, mockVehicles, mockTrajectories } from "../services/mockData";
-import { getNextStatus } from "../engines/stateMachine";
+import { api } from "../services/api";
 
 interface SimulationStore {
   tasks: SimulationTask[];
   selectedTaskId: string | null;
   statusLogs: StatusLog[];
+  loading: boolean;
 
+  fetchTasks: () => Promise<void>;
   selectTask: (id: string | null) => void;
-  addTask: (task: SimulationTask) => void;
+  addTask: (data: any) => Promise<SimulationTask>;
   updateTaskStatus: (id: string, status: TaskStatus) => void;
-  advanceTask: (id: string) => void;
+  advanceTask: (id: string) => Promise<void>;
   updateTaskHeatFlux: (id: string, heatFlux: number, temp: number) => void;
   incrementExceedance: (id: string) => void;
   resetExceedance: (id: string) => void;
   pauseVehicle: (id: string) => void;
   unpauseVehicle: (id: string) => void;
-  updateTaskThickness: (id: string, thickness: number) => void;
+  updateTaskThickness: (id: string, thickness: number) => Promise<void>;
   getTaskById: (id: string) => SimulationTask | undefined;
   getVehicleName: (vehicleId: string) => string;
   getTrajectoryName: (trajectoryId: string) => string;
+  fetchStatusLogs: (taskId: string) => Promise<void>;
 }
 
-const initialLogs: StatusLog[] = mockTasks.flatMap((task) => {
-  const logs: StatusLog[] = [];
-  const flowStatuses: TaskStatus[] = ["pending", "mesh_generating", "flow_initializing", "aero_thermal_computing", "thermal_coupling", "completed"];
-  const currentIdx = flowStatuses.indexOf(task.status);
-  if (task.status === "error") {
-    logs.push({
-      id: `${task.id}-log-0`,
-      taskId: task.id,
-      fromStatus: null,
-      toStatus: "pending",
-      timestamp: task.createdAt,
-      message: "任务创建",
-    });
-    logs.push({
-      id: `${task.id}-log-1`,
-      taskId: task.id,
-      fromStatus: "pending",
-      toStatus: "error",
-      timestamp: task.updatedAt,
-      message: "计算异常",
-    });
-  } else {
-    for (let i = 0; i <= currentIdx; i++) {
-      logs.push({
-        id: `${task.id}-log-${i}`,
-        taskId: task.id,
-        fromStatus: i === 0 ? null : flowStatuses[i - 1],
-        toStatus: flowStatuses[i],
-        timestamp: task.createdAt + i * 3600000,
-        message: i === 0 ? "任务创建" : `自动流转至${flowStatuses[i]}`,
-      });
-    }
-  }
-  return logs;
-});
-
 export const useSimulationStore = create<SimulationStore>((set, get) => ({
-  tasks: mockTasks,
+  tasks: [],
   selectedTaskId: null,
-  statusLogs: initialLogs,
+  statusLogs: [],
+  loading: false,
+
+  fetchTasks: async () => {
+    set({ loading: true });
+    try {
+      const tasks = await api.simulations.list();
+      set({ tasks: tasks.map(mapApiTask), loading: false });
+    } catch {
+      set({ loading: false });
+    }
+  },
 
   selectTask: (id) => set({ selectedTaskId: id }),
 
-  addTask: (task) =>
-    set((state) => ({
-      tasks: [task, ...state.tasks],
-      statusLogs: [
-        {
-          id: `${task.id}-log-0`,
-          taskId: task.id,
-          fromStatus: null,
-          toStatus: "pending",
-          timestamp: task.createdAt,
-          message: "任务创建",
-        },
-        ...state.statusLogs,
-      ],
-    })),
+  addTask: async (data) => {
+    const result = await api.simulations.create(data);
+    const mapped = mapApiTask(result);
+    set((state) => ({ tasks: [mapped, ...state.tasks] }));
+    return mapped;
+  },
 
   updateTaskStatus: (id, status) =>
     set((state) => ({
       tasks: state.tasks.map((t) =>
         t.id === id ? { ...t, status, updatedAt: Date.now() } : t
       ),
-      statusLogs: [
-        ...state.statusLogs,
-        {
-          id: `${id}-log-${Date.now()}`,
-          taskId: id,
-          fromStatus: state.tasks.find((t) => t.id === id)?.status ?? null,
-          toStatus: status,
-          timestamp: Date.now(),
-          message: `状态变更: ${status}`,
-        },
-      ],
     })),
 
-  advanceTask: (id) => {
-    const task = get().tasks.find((t) => t.id === id);
-    if (!task) return;
-    const next = getNextStatus(task.status);
-    if (!next) return;
-    get().updateTaskStatus(id, next);
+  advanceTask: async (id) => {
+    try {
+      const result = await api.simulations.advance(id);
+      const mapped = mapApiTask(result);
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.id === id ? mapped : t)),
+      }));
+    } catch (e) {
+      console.error("Advance failed:", e);
+    }
   },
 
   updateTaskHeatFlux: (id, heatFlux, temp) =>
@@ -147,20 +108,58 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
       ),
     })),
 
-  updateTaskThickness: (id, thickness) =>
-    set((state) => ({
-      tasks: state.tasks.map((t) =>
-        t.id === id
-          ? { ...t, thermalProtectionThickness: thickness, updatedAt: Date.now() }
-          : t
-      ),
-    })),
+  updateTaskThickness: async (id, thickness) => {
+    try {
+      const result = await api.simulations.updateThickness(id, thickness);
+      const mapped = mapApiTask(result);
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.id === id ? mapped : t)),
+      }));
+    } catch (e) {
+      console.error("Update thickness failed:", e);
+    }
+  },
 
   getTaskById: (id) => get().tasks.find((t) => t.id === id),
 
-  getVehicleName: (vehicleId) =>
-    mockVehicles.find((v) => v.id === vehicleId)?.name ?? "未知飞行器",
+  getVehicleName: (vehicleId) => {
+    const task = get().tasks.find((t) => t.vehicleId === vehicleId);
+    return (task as any)?.vehicleName ?? "未知飞行器";
+  },
 
-  getTrajectoryName: (trajectoryId) =>
-    mockTrajectories.find((t) => t.id === trajectoryId)?.name ?? "未知轨迹",
+  getTrajectoryName: (trajectoryId) => {
+    const task = get().tasks.find((t) => t.trajectoryId === trajectoryId);
+    return (task as any)?.trajectoryName ?? "未知轨迹";
+  },
+
+  fetchStatusLogs: async (taskId) => {
+    try {
+      const logs = await api.simulations.statusLogs(taskId);
+      set({ statusLogs: logs });
+    } catch {
+      set({ statusLogs: [] });
+    }
+  },
 }));
+
+function mapApiTask(apiTask: any): SimulationTask {
+  return {
+    id: apiTask.id,
+    name: apiTask.name || apiTask.taskName || "",
+    vehicleId: apiTask.vehicleId || "",
+    trajectoryId: apiTask.trajectoryId || "",
+    status: apiTask.status,
+    machNumber: apiTask.machNumber ?? 0,
+    angleOfAttack: apiTask.angleOfAttack ?? 0,
+    reynoldsNumber: apiTask.reynoldsNumber ?? 0,
+    stagnationHeatFlux: apiTask.stagnationHeatFlux ?? 0,
+    wallTemperature: apiTask.wallTemperature ?? 0,
+    thermalProtectionThickness: apiTask.thermalProtectionThickness ?? 10,
+    consecutiveExceedances: apiTask.consecutiveExceedances ?? 0,
+    isPaused: apiTask.isPaused ?? false,
+    createdAt: apiTask.createdAt ?? 0,
+    updatedAt: apiTask.updatedAt ?? 0,
+    vehicleName: apiTask.vehicleName,
+    trajectoryName: apiTask.trajectoryName,
+  } as SimulationTask & { vehicleName?: string; trajectoryName?: string };
+}
